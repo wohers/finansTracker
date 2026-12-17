@@ -1,0 +1,156 @@
+# HTTPS-деплой «Финтрекера» (подготовка)
+
+Статус: **заблокировано** — пока нет сервера и домена. Ниже — готовый план и шаблоны,
+чтобы после появления VPS и домена развернуть приложение и установить PWA на телефон.
+
+> Важно: для установки PWA, работы service worker и уведомлений нужен именно HTTPS
+> с валидным сертификатом (исключение — `localhost`, но на телефон его не поставить).
+
+## Что понадобится
+
+- VPS с публичным IP (подойдёт самый простой, 1 vCPU / 1 GB RAM).
+- Домен или поддомен, A-запись которого указывает на IP сервера.
+- Открытые порты 80 и 443 (80 нужен для получения и обновления сертификата).
+- Python 3.12+ (проверено на 3.14), Node.js 20+ (для сборки фронтенда), Caddy или nginx.
+- `gunicorn` в виртуальном окружении backend (ставится на сервере, см. шаблон systemd).
+
+## Схема
+
+Один домен `https://fintracker.example.com`:
+
+- `/api/*`, `/admin/*`, `/static/*` → Django (gunicorn на `127.0.0.1:8000`);
+- всё остальное → статика из `web/frontend/dist` с SPA-fallback на `index.html`;
+- TLS завершается на Caddy/nginx (Let's Encrypt).
+
+Фронтенд и API на одном origin, поэтому CORS в production фактически не нужен.
+Если API выносится на отдельный поддомен, нужно собрать фронтенд с
+`VITE_API_URL=https://api.example.com/api` и прописать origin фронтенда в
+`CORS_ALLOWED_ORIGINS` и `CSRF_TRUSTED_ORIGINS`.
+
+## 1. Backend
+
+На сервере (пример для `/srv/fintracker`):
+
+```bash
+cd /srv/fintracker/backend
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt gunicorn
+cp .env.example .env
+```
+
+Заполнить `backend/.env` (минимум):
+
+```dotenv
+DJANGO_SECRET_KEY=<длинный случайный секрет>
+DJANGO_DEBUG=False
+DJANGO_ALLOWED_HOSTS=fintracker.example.com
+DJANGO_TIME_ZONE=Asia/Almaty
+DJANGO_USE_X_FORWARDED_PROTO=True
+FRONTEND_URL=https://fintracker.example.com
+CORS_ALLOWED_ORIGINS=https://fintracker.example.com
+CSRF_TRUSTED_ORIGINS=https://fintracker.example.com
+
+# Реальная отправка писем для сброса пароля
+DJANGO_EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=...
+EMAIL_PORT=587
+EMAIL_HOST_USER=...
+EMAIL_HOST_PASSWORD=...
+EMAIL_USE_TLS=True
+EMAIL_USE_SSL=False
+DEFAULT_FROM_EMAIL=Финтрекер <no-reply@fintracker.example.com>
+
+# По желанию: путь к SQLite вне кода
+# DJANGO_DB_NAME=/var/lib/fintracker/db.sqlite3
+```
+
+Миграции и статика:
+
+```bash
+venv/bin/python manage.py migrate
+venv/bin/python manage.py collectstatic --noinput
+venv/bin/python manage.py createsuperuser  # по желанию, для /admin
+```
+
+Секрет можно сгенерировать: `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.
+
+Сервис systemd — см. `deploy/fintracker-backend.service.example`.
+
+## 2. Frontend
+
+Собрать на сервере или локально и скопировать `dist`:
+
+```bash
+cd /srv/fintracker/web/frontend
+npm ci
+npm run build
+```
+
+При одном домене `VITE_API_URL` не нужен (по умолчанию клиент ходит на
+`http://localhost:8000/api` — **это важно**: перед сборкой для production задайте
+`VITE_API_URL=https://fintracker.example.com/api`). Пример:
+
+```bash
+VITE_API_URL=https://fintracker.example.com/api npm run build
+```
+
+Без этого шага собранный фронтенд будет обращаться к `localhost:8000`.
+
+## 3. Reverse proxy и HTTPS
+
+- **Caddy (рекомендуется)**: скопировать `deploy/Caddyfile.example` в `/etc/caddy/Caddyfile`,
+  заменить `DOMAIN` и `/srv/fintracker`, запустить `caddy run`/`systemctl reload caddy`.
+  Сертификат Let's Encrypt выпустится автоматически.
+- **nginx**: аналог — `server` на 443 с `ssl_certificate` (certbot), `location /api/`,
+  `/admin/`, `/static/` через `proxy_pass http://127.0.0.1:8000`, остальное —
+  `root .../dist` + `try_files $uri /index.html`. Для `sw.js` — `Cache-Control: no-cache`.
+
+Проверка после запуска:
+
+```bash
+curl -I https://fintracker.example.com/
+curl https://fintracker.example.com/api/currencies/
+```
+
+## 4. Регулярные платежи по расписанию
+
+Автозапись операций уже срабатывает лениво при любом авторизованном API-запросе.
+Чтобы операции создавались даже если никто не заходил, добавьте cron:
+
+```cron
+0 6 * * * cd /srv/fintracker/backend && venv/bin/python manage.py generate_regular_payments >> /var/log/fintracker-payments.log 2>&1
+```
+
+Команда идемпотентна: повторный запуск не создаёт дублей за тот же месяц.
+
+## 5. Проверка PWA на телефоне
+
+1. Открыть `https://fintracker.example.com` в Chrome (Android) или Safari (iOS).
+2. Установить приложение на домашний экран (Android: меню → «Установить приложение»;
+   iOS: «Поделиться» → «На экран “Домой”»).
+3. Войти в аккаунт, добавить счёт и категорию расхода.
+4. В «Настройках» включить «Напоминания о платежах» и разрешить уведомления.
+5. Проверить, что приложение открывается в standalone-режиме без адресной строки,
+   а в день платежа приходит локальное уведомление (пока приложение открыто или
+   при повторном открытии в тот же день).
+
+## Чек-лист перед запуском
+
+- [ ] `DJANGO_DEBUG=False`, задан `DJANGO_SECRET_KEY`
+- [ ] `DJANGO_ALLOWED_HOSTS`, `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS`,
+      `CSRF_TRUSTED_ORIGINS` указывают на реальный HTTPS-домен
+- [ ] Включён `DJANGO_USE_X_FORWARDED_PROTO=True`, порт gunicorn не открыт наружу
+- [ ] Фронтенд собран с `VITE_API_URL=https://<домен>/api`
+- [ ] Настроен SMTP (иначе письма сброса пароля уходят в консоль сервера)
+- [ ] `migrate` и `collectstatic` выполнены, статика отдаётся
+- [ ] Настроен cron для `generate_regular_payments`
+- [ ] Сделан бэкап SQLite-базы (`backend/db.sqlite3` или `DJANGO_DB_NAME`)
+- [ ] HTTPS-сертификат валиден, `sw.js` отдаётся с `no-cache`
+- [ ] PWA устанавливается на телефон, уведомления включаются
+
+## Ограничения текущей заготовки
+
+- Реальный сервер, домен и сертификат не настроены — этот документ не заменяет деплой.
+- Фоновые push-уведомления при полностью закрытом приложении не входят в эту задачу
+  (см. бэклог в `PLAN.md`): нужны VAPID-ключи, хранение push-подписок и отправка с сервера.
+- SQLite подходит для одного инстанса gunicorn; при росте нагрузки стоит перейти на PostgreSQL.

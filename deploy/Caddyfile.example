@@ -1,0 +1,41 @@
+# Пример Caddyfile для HTTPS-деплоя «Финтрекера».
+# Caddy автоматически получает и обновляет сертификат Let's Encrypt.
+# Замените DOMAIN на реальный домен, путь /srv/fintracker — на каталог проекта.
+#
+# Запуск: caddy run --config /etc/caddy/Caddyfile
+# Переменная окружения: DOMAIN=fintracker.example.com
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# API и админка Django
+	@backend path /api/* /admin/* /static/*
+	handle @backend {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Собранный фронтенд (npm run build) с SPA-fallback
+	handle {
+		root * /srv/fintracker/web/frontend/dist
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+	}
+
+	# Service worker и манифест не должны залипать в кэше
+	header /sw.js {
+		Cache-Control "no-cache, no-store, must-revalidate"
+	}
+	header /manifest.webmanifest {
+		Cache-Control "no-cache"
+	}
+	header /notification-sw.js {
+		Cache-Control "no-cache"
+	}
+}
