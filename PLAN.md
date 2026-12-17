@@ -10,10 +10,10 @@
 - CSV-экспорт и импорт операций.
 - Аккаунт и безопасность: смена пароля, сброс пароля, удаление аккаунта.
 - Регулярные платежи v2: редактирование, пауза и возобновление, автоматическое создание операции в день платежа, локальные PWA-напоминания.
-- Задача 7 (инфраструктура, локальная часть): Playwright E2E-тесты ключевых сценариев (регистрация/вход, счета, операции, бюджеты, регулярные платежи и автозапись операции) с изолированной SQLite-базой `db.e2e.sqlite3`; CI-конфиг `.github/workflows/ci.yml` (backend-тесты, lint/build фронтенда, Playwright); заготовки HTTPS-деплоя — `docs/DEPLOYMENT.md`, `deploy/Caddyfile.example`, `deploy/fintracker-backend.service.example`; настройки production-готовности в backend (`DJANGO_DB_NAME`, `STATIC_ROOT`, `DJANGO_USE_X_FORWARDED_PROTO`, secure-cookies при `DEBUG=False`).
+- Задача 7 (инфраструктура, локальная часть): Playwright E2E-тесты ключевых сценариев (регистрация/вход, счета, операции, бюджеты, регулярные платежи и автозапись операции) с изолированной SQLite-базой `db.e2e.sqlite3`; CI-конфиг `.github/workflows/ci.yml` (backend-тесты, lint/build фронтенда, Playwright) — проверен на GitHub; CD-заготовка `.github/workflows/deploy.yml` (SSH-деплой вручную или после зелёного CI при `DEPLOY_ENABLED=true`); заготовки HTTPS-деплоя — `docs/DEPLOYMENT.md`, `deploy/Caddyfile.example`, `deploy/fintracker-backend.service.example`; настройки production-готовности в backend (`DJANGO_DB_NAME`, `STATIC_ROOT`, `DJANGO_USE_X_FORWARDED_PROTO`, secure-cookies при `DEBUG=False`).
 
 ## Бэклог
 
 - [ ] Реальный HTTPS-деплой и проверка установки PWA на телефон — заблокировано: пока нет сервера и домена. План и шаблоны готовы в `docs/DEPLOYMENT.md` и `deploy/`.
-- [ ] Проверка CI на удалённом репозитории — заблокировано: проект пока не является git-репозиторием. Конфиг `.github/workflows/ci.yml` готов; E2E-тесты запускаются локально через `npm run test:e2e`.
+- [ ] Проверка CD на сервере — заблокировано: пока нет сервера и домена. Workflow `.github/workflows/deploy.yml` и инструкция в `docs/DEPLOYMENT.md` готовы: после настройки Secrets/Vars запуск вручную (Actions → Deploy → Run workflow) или автодеплой после зелёного CI при `DEPLOY_ENABLED=true`.
 - [ ] Фоновые push-уведомления о регулярных платежах при полностью закрытом приложении. Это отдельная интеграция с дополнительными зависимостями: push-подписки, серверная отправка (VAPID/web-push), хранение подписок и обработка `push` в service worker. Текущие напоминания работают локально, пока приложение открыто.

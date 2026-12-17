@@ -1,0 +1,124 @@
+name: Deploy
+
+# Деплой на сервер по SSH.
+# - Ручной запуск: Actions -> Deploy -> Run workflow (ветка main).
+# - Автоматически после успешного CI на main: включите переменную репозитория
+#   DEPLOY_ENABLED=true (Actions -> Variables). Пока она не задана, автозапуск пропускается.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && vars.DEPLOY_ENABLED == 'true')
+    environment:
+      name: production
+      url: https://${{ vars.DEPLOY_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Для workflow_run нужен коммит, который прошёл CI, а не default branch.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Validate configuration
+        env:
+          DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          missing=0
+          [ -n "$DEPLOY_DOMAIN" ] || { echo "::error::Не задана переменная репозитория DEPLOY_DOMAIN (например, fintracker.example.com)"; missing=1; }
+          [ -n "$DEPLOY_HOST" ] || { echo "::error::Не задан секрет DEPLOY_HOST (IP или домен сервера)"; missing=1; }
+          [ -n "$DEPLOY_USER" ] || { echo "::error::Не задан секрет DEPLOY_USER (пользователь SSH на сервере)"; missing=1; }
+          [ -n "$DEPLOY_SSH_KEY" ] || { echo "::error::Не задан секрет DEPLOY_SSH_KEY (приватный SSH-ключ деплоя)"; missing=1; }
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "::error::Не задан секрет DEPLOY_KNOWN_HOSTS (вывод ssh-keyscan -H \$DEPLOY_HOST)"; missing=1; }
+          exit "$missing"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Build frontend for production
+        working-directory: web/frontend
+        env:
+          VITE_API_URL: https://${{ vars.DEPLOY_DOMAIN }}/api
+        run: |
+          npm ci
+          npm run build
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload backend sources and built frontend
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          target_path="${DEPLOY_PATH:-/srv/fintracker}"
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$target_path/backend' '$target_path/web/frontend/dist'"
+          rsync -az --delete \
+            --exclude 'venv/' --exclude '.env' --exclude 'db*.sqlite3' \
+            --exclude 'staticfiles/' --exclude '__pycache__/' --exclude '*.pyc' \
+            backend/ "$DEPLOY_USER@$DEPLOY_HOST:$target_path/backend/"
+          rsync -az --delete web/frontend/dist/ "$DEPLOY_USER@$DEPLOY_HOST:$target_path/web/frontend/dist/"
+
+      - name: Install dependencies, migrate and restart backend
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          target_path="${DEPLOY_PATH:-/srv/fintracker}"
+          ssh "$DEPLOY_USER@$DEPLOY_HOST" "bash -s -- '$target_path'" <<'REMOTE'
+          set -euo pipefail
+          target_path="$1"
+          cd "$target_path/backend"
+          if [ ! -x venv/bin/python ]; then
+            python3 -m venv venv
+          fi
+          venv/bin/pip install --disable-pip-version-check -q -r requirements.txt gunicorn
+          venv/bin/python manage.py migrate --noinput
+          venv/bin/python manage.py collectstatic --noinput
+          sudo -n systemctl restart fintracker-backend
+          REMOTE
+
+      - name: Health check
+        env:
+          DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+        run: |
+          for attempt in $(seq 1 20); do
+            if curl -fsS --max-time 5 "https://$DEPLOY_DOMAIN/api/currencies/" >/dev/null \
+              && curl -fsS --max-time 5 "https://$DEPLOY_DOMAIN/" >/dev/null; then
+              echo "Деплой успешен: https://$DEPLOY_DOMAIN"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Приложение не ответило на https://$DEPLOY_DOMAIN после деплоя"
+          exit 1

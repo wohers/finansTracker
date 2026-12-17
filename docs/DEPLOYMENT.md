@@ -112,6 +112,48 @@ curl -I https://fintracker.example.com/
 curl https://fintracker.example.com/api/currencies/
 ```
 
+## CI/CD (GitHub Actions)
+
+CI — `.github/workflows/ci.yml`: на каждый push/PR запускаются backend-тесты, lint/build
+фронтенда и Playwright E2E.
+
+CD — `.github/workflows/deploy.yml`: деплой на сервер по SSH.
+
+- **Ручной запуск**: Actions → Deploy → Run workflow (ветка `main`).
+- **Автоматически после зелёного CI на `main`**: задайте переменную репозитория
+  `DEPLOY_ENABLED=true`. Пока переменная не задана, автозапуск пропускается.
+
+Что делает деплой: собирает фронтенд с `VITE_API_URL=https://<DEPLOY_DOMAIN>/api`,
+копирует `backend/` и `web/frontend/dist/` через `rsync` (не затрагивая `venv/`,
+`.env`, базы и `staticfiles/`), на сервере ставит Python-зависимости и `gunicorn`,
+выполняет `migrate` и `collectstatic`, перезапускает `fintracker-backend` и проверяет
+`https://<DEPLOY_DOMAIN>/` и `/api/currencies/`.
+
+Что нужно один раз настроить:
+
+1. На сервере — backend по разделу 1, systemd-юнит `fintracker-backend`, Caddy/nginx
+   по разделу 3, а также `rsync`, `python3-venv` и право деплой-пользователя
+   перезапускать сервис без пароля:
+   ```bash
+   sudo visudo -f /etc/sudoers.d/fintracker-deploy
+   # fintracker ALL=(root) NOPASSWD: /bin/systemctl restart fintracker-backend
+   ```
+   (подставьте своего `DEPLOY_USER`; путь к `systemctl` проверьте через `which systemctl`).
+2. SSH-ключ деплоя: `ssh-keygen -t ed25519 -f fintracker_deploy -N ""`, публичный ключ
+   добавить в `~/.ssh/authorized_keys` пользователя `DEPLOY_USER`.
+3. Secrets репозитория (Settings → Secrets and variables → Actions → Secrets):
+   - `DEPLOY_HOST` — IP или домен сервера;
+   - `DEPLOY_USER` — SSH-пользователь (например, `fintracker`);
+   - `DEPLOY_SSH_KEY` — содержимое приватного ключа `fintracker_deploy`;
+   - `DEPLOY_KNOWN_HOSTS` — вывод `ssh-keyscan -H <сервер>`.
+4. Variables (вкладка Variables):
+   - `DEPLOY_DOMAIN` — домен без схемы, например `fintracker.example.com`;
+   - `DEPLOY_PATH` — необязательно, по умолчанию `/srv/fintracker`;
+   - `DEPLOY_ENABLED` — `true`, если нужен автодеплой после успешного CI.
+
+Секреты должны быть заданы в Environment `production` или на уровне репозитория —
+workflow использует environment `production`.
+
 ## 4. Регулярные платежи по расписанию
 
 Автозапись операций уже срабатывает лениво при любом авторизованном API-запросе.
@@ -146,6 +188,7 @@ curl https://fintracker.example.com/api/currencies/
 - [ ] Настроен cron для `generate_regular_payments`
 - [ ] Сделан бэкап SQLite-базы (`backend/db.sqlite3` или `DJANGO_DB_NAME`)
 - [ ] HTTPS-сертификат валиден, `sw.js` отдаётся с `no-cache`
+- [ ] Заданы Secrets/Vars для `.github/workflows/deploy.yml`, ручной деплой прошёл health-check
 - [ ] PWA устанавливается на телефон, уведомления включаются
 
 ## Ограничения текущей заготовки
