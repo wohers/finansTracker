@@ -16,6 +16,7 @@ from .models import (
     Transaction,
 )
 from .services import (
+    annotate_account_balances,
     budget_progress,
     create_transaction,
     create_transfer,
@@ -214,6 +215,24 @@ class AccountSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "balance", "created_at"]
 
     def get_balance(self, obj: Account):
+        annotated = getattr(obj, "annotated_balance", None)
+        if annotated is not None:
+            return annotated
+        request = self.context.get("request")
+        if request is None or not obj.user_id:
+            return obj.current_balance
+        # Для вложенных счетов в списках операций/платежей считаем все балансы
+        # пользователя одним агрегирующим запросом на сериализацию.
+        balances = self.context.get("_account_balances")
+        if balances is None:
+            balances = dict(
+                annotate_account_balances(
+                    Account.objects.filter(user_id=obj.user_id)
+                ).values_list("id", "annotated_balance")
+            )
+            self.context["_account_balances"] = balances
+        if obj.pk in balances:
+            return balances[obj.pk]
         return obj.current_balance
 
     def get_transactions_count(self, obj: Account):

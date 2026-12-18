@@ -103,6 +103,7 @@ jobs:
             python3 -m venv venv
           fi
           venv/bin/pip install --disable-pip-version-check -q -r requirements.txt gunicorn
+          venv/bin/python manage.py check --deploy
           venv/bin/python manage.py migrate --noinput
           venv/bin/python manage.py collectstatic --noinput
           sudo -n systemctl restart fintracker-backend

@@ -1,6 +1,6 @@
 import logging
 from calendar import monthrange
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -20,6 +20,7 @@ from rest_framework.exceptions import AuthenticationFailed, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from .auth import clear_session_cookie, set_session_cookies
 from .csv_io import (
     build_import_preview,
     export_transactions_csv,
@@ -56,12 +57,19 @@ from .serializers import (
     serialize_base_currency,
 )
 from .services import (
+    annotate_account_balances,
     budget_progress,
     convert_amount,
     delete_transaction,
     get_base_currency,
     month_bounds,
     safe_to_spend,
+)
+from .throttling import (
+    check_rate_limit,
+    consume_rate_limit,
+    get_client_ip,
+    reset_rate_limit,
 )
 
 
@@ -70,9 +78,20 @@ from .services import (
 # ---------------------------------------------------------------------------
 
 
+def _raw_email(request) -> str:
+    data = request.data
+    raw = data.get("email", "") if hasattr(data, "get") else ""
+    return raw.strip().lower() if isinstance(raw, str) else ""
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def create_user(request):
+    check_rate_limit("register_ip", get_client_ip(request))
+    email = _raw_email(request)
+    if email:
+        check_rate_limit("register_email", email)
+
     serializer = UserRegisterSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
 
@@ -80,15 +99,22 @@ def create_user(request):
         user = serializer.save()
         token, _ = Token.objects.get_or_create(user=user)
 
-    return Response(
-        {"data": {"token": token.key, "user": GetUserSerializer(user).data}},
+    response = Response(
+        {"data": {"user": GetUserSerializer(user).data}},
         status=status.HTTP_201_CREATED,
     )
+    set_session_cookies(response, request, token)
+    return response
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def login_user(request):
+    check_rate_limit("login_ip", get_client_ip(request))
+    email = _raw_email(request)
+    if email:
+        check_rate_limit("login_account", email)
+
     serializer = UserLoginSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
 
@@ -96,11 +122,15 @@ def login_user(request):
     if not user:
         raise AuthenticationFailed("Неверный email или пароль")
 
+    if email:
+        reset_rate_limit("login_account", email)
     token, _ = Token.objects.get_or_create(user=user)
-    return Response(
-        {"data": {"token": token.key, "user": GetUserSerializer(user).data}},
+    response = Response(
+        {"data": {"user": GetUserSerializer(user).data}},
         status=status.HTTP_200_OK,
     )
+    set_session_cookies(response, request, token)
+    return response
 
 
 @api_view(["GET"])
@@ -135,7 +165,9 @@ def update_profile(request):
 @permission_classes([IsAuthenticated])
 def logout(request):
     Token.objects.filter(user=request.user).delete()
-    return Response({"message": "success"})
+    response = Response({"message": "success"})
+    clear_session_cookie(response)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -159,23 +191,31 @@ def change_password(request):
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
 
-    return Response(
-        {"data": {"token": token.key, "message": "Пароль изменён. Остальные сессии завершены."}}
+    response = Response(
+        {"data": {"message": "Пароль изменён. Остальные сессии завершены."}}
     )
+    set_session_cookies(response, request, token)
+    return response
 
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def request_password_reset(request):
+    check_rate_limit("password_reset_ip", get_client_ip(request))
     serializer = PasswordResetRequestSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
 
     email = serializer.validated_data["email"].strip().lower()
+    check_rate_limit("password_reset_email", email)
+    cooldown_passed = consume_rate_limit("password_reset_cooldown", email)
+
     user = CustomUser.objects.filter(email=email, is_active=True).first()
-    if user:
+    if user and cooldown_passed:
         uid = urlsafe_base64_encode(force_bytes(user.pk))
         token = default_token_generator.make_token(user)
-        reset_url = f"{settings.FRONTEND_URL.rstrip('/')}/reset-password/{uid}/{token}"
+        # Токен — во фрагменте (#token=...): браузер не отправляет его на сервер,
+        # поэтому он не попадает в access-логи прокси и заголовок Referer.
+        reset_url = f"{settings.FRONTEND_URL.rstrip('/')}/reset-password/{uid}#token={token}"
         try:
             send_mail(
                 "Сброс пароля в Финтрекере",
@@ -209,6 +249,7 @@ def request_password_reset(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def confirm_password_reset(request):
+    check_rate_limit("password_reset_confirm_ip", get_client_ip(request))
     serializer = PasswordResetConfirmSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
 
@@ -218,9 +259,11 @@ def confirm_password_reset(request):
         user.save(update_fields=["password"])
         Token.objects.filter(user=user).delete()
 
-    return Response(
+    response = Response(
         {"data": {"message": "Пароль изменён. Войдите с новым паролем."}}
     )
+    clear_session_cookie(response)
+    return response
 
 
 @api_view(["POST"])
@@ -229,7 +272,9 @@ def delete_account(request):
     serializer = DeleteAccountSerializer(data=request.data, context={"request": request})
     serializer.is_valid(raise_exception=True)
     request.user.delete()
-    return Response({"data": {"message": "Аккаунт и все его данные удалены"}})
+    response = Response({"data": {"message": "Аккаунт и все его данные удалены"}})
+    clear_session_cookie(response)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +308,7 @@ class AccountViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return (
+        return annotate_account_balances(
             Account.objects.filter(user=self.request.user)
             .select_related("currency")
             .annotate(transactions_count=Count("transactions"))
@@ -505,6 +550,14 @@ def import_transactions_csv(request):
     return Response({"data": result}, status=status.HTTP_201_CREATED)
 
 
+def _start_of_day(value: date) -> datetime:
+    """Начало локальных суток в текущей таймзоне Django."""
+    return timezone.make_aware(
+        datetime.combine(value, time.min),
+        timezone.get_current_timezone(),
+    )
+
+
 def _parse_date(value: str | None) -> date | None:
     if not value:
         return None
@@ -537,12 +590,14 @@ def dashboard(request):
     user = request.user
     base_currency = get_base_currency(user)
 
-    accounts = Account.objects.filter(user=user, is_archived=False).select_related("currency")
+    accounts = annotate_account_balances(
+        Account.objects.filter(user=user, is_archived=False).select_related("currency")
+    )
     accounts_payload = []
     total_balance = Decimal("0")
 
     for account in accounts:
-        balance = account.current_balance
+        balance = account.annotated_balance
         balance_in_base = balance
         if base_currency:
             balance_in_base = convert_amount(balance, account.currency, base_currency)
@@ -701,11 +756,15 @@ def _apply_transaction_filters(queryset, params):
 
     date_from = _parse_date(params.get("date_from"))
     if date_from:
-        queryset = queryset.filter(date__date__gte=date_from)
+        # Сравниваем по индексированному полю date с учётом локальной таймзоны,
+        # без дорогого CAST(date AS date).
+        queryset = queryset.filter(date__gte=_start_of_day(date_from))
 
     date_to = _parse_date(params.get("date_to"))
     if date_to:
-        queryset = queryset.filter(date__date__lte=date_to)
+        queryset = queryset.filter(
+            date__lt=_start_of_day(date_to + timedelta(days=1))
+        )
 
     month = params.get("month")
     if month:

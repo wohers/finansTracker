@@ -154,13 +154,30 @@ class Account(models.Model):
 
     @property
     def current_balance(self) -> Decimal:
-        credits = self.transactions.filter(
-            kind__in=[Transaction.Kind.INCOME, Transaction.Kind.TRANSFER_IN]
-        ).aggregate(total=models.Sum("amount"))["total"] or Decimal("0")
-        debits = self.transactions.filter(
-            kind__in=[Transaction.Kind.EXPENSE, Transaction.Kind.TRANSFER_OUT]
-        ).aggregate(total=models.Sum("amount"))["total"] or Decimal("0")
-        return self.initial_balance + credits - debits
+        """Текущий баланс одним агрегирующим запросом (без N+1)."""
+        delta = self.transactions.aggregate(
+            total=models.Sum(
+                models.Case(
+                    models.When(
+                        kind__in=[
+                            Transaction.Kind.INCOME,
+                            Transaction.Kind.TRANSFER_IN,
+                        ],
+                        then=models.F("amount"),
+                    ),
+                    models.When(
+                        kind__in=[
+                            Transaction.Kind.EXPENSE,
+                            Transaction.Kind.TRANSFER_OUT,
+                        ],
+                        then=-models.F("amount"),
+                    ),
+                    default=models.Value(Decimal("0.00")),
+                    output_field=models.DecimalField(max_digits=20, decimal_places=2),
+                )
+            )
+        )["total"] or Decimal("0")
+        return self.initial_balance + delta
 
 
 class Category(models.Model):
@@ -281,6 +298,22 @@ class Transaction(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_kind_display()} {self.amount} {self.currency.code}"
+
+
+class RateLimitBucket(models.Model):
+    """Окно попыток для серверного rate limiting (общее для всех worker'ов)."""
+
+    key = models.CharField(max_length=64, unique=True, verbose_name="Ключ лимита")
+    window_start = models.DateTimeField(verbose_name="Начало окна")
+    expires_at = models.DateTimeField(db_index=True, verbose_name="Окончание окна")
+    attempts = models.PositiveIntegerField(default=0, verbose_name="Попыток")
+
+    class Meta:
+        verbose_name = "Лимит попыток"
+        verbose_name_plural = "Лимиты попыток"
+
+    def __str__(self) -> str:
+        return f"{self.key[:12]}…: {self.attempts}"
 
 
 class Budget(models.Model):

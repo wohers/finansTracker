@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 
 import { AuthShell } from '@/features/auth/AuthShell'
 import { useConfirmPasswordReset } from '@/shared/api/queries'
@@ -8,7 +8,13 @@ import { Icon } from '@/shared/ui/Icon'
 import { Input } from '@/shared/ui/Input'
 
 export function ResetPasswordPage() {
-  const { uid = '', token = '' } = useParams()
+  const { uid = '', token: pathToken = '' } = useParams()
+  const location = useLocation()
+  // Новая ссылка: /reset-password/<uid>#token=<token> (фрагмент не уходит в логи).
+  // Старые ссылки с токеном в пути продолжают работать.
+  const hashToken =
+    new URLSearchParams(location.hash.replace(/^#/, '')).get('token') ?? ''
+  const token = hashToken || pathToken
   const confirmReset = useConfirmPasswordReset()
 
   const [password, setPassword] = useState('')

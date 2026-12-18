@@ -74,6 +74,14 @@ venv/bin/python manage.py createsuperuser  # по желанию, для /admin
 
 Секрет можно сгенерировать: `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.
 
+При `DJANGO_DEBUG=False` backend проверяет конфигурацию при старте и не запускается
+с небезопасными значениями по умолчанию: секрет должен быть не короче 50 символов,
+`DJANGO_ALLOWED_HOSTS` — содержать production-домен без `localhost` и `*`,
+`FRONTEND_URL` — начинаться с `https://`, почта — использовать SMTP-backend,
+`DJANGO_USE_X_FORWARDED_PROTO=True`, а `AUTH_COOKIE_SECURE=True` (выставляется
+автоматически при `DEBUG=False`). Проверка без запуска сервера:
+`venv/bin/python manage.py check --deploy`.
+
 Сервис systemd — см. `deploy/fintracker-backend.service.example`.
 
 ## 2. Frontend
@@ -100,10 +108,33 @@ VITE_API_URL=https://fintracker.example.com/api npm run build
 
 - **Caddy (рекомендуется)**: скопировать `deploy/Caddyfile.example` в `/etc/caddy/Caddyfile`,
   заменить `DOMAIN` и `/srv/fintracker`, запустить `caddy run`/`systemctl reload caddy`.
-  Сертификат Let's Encrypt выпустится автоматически.
+  Сертификат Let's Encrypt выпустится автоматически. Шаблон также добавляет CSP
+  (`default-src 'self'`, без inline-скриптов; `'unsafe-inline'` в `style-src` нужен
+  только динамическим `style`-атрибутам React), HSTS, `-Server` и лимит тела
+  запроса 10 МБ.
 - **nginx**: аналог — `server` на 443 с `ssl_certificate` (certbot), `location /api/`,
   `/admin/`, `/static/` через `proxy_pass http://127.0.0.1:8000`, остальное —
-  `root .../dist` + `try_files $uri /index.html`. Для `sw.js` — `Cache-Control: no-cache`.
+  `root .../dist` + `try_files $uri /index.html`. Добавьте `client_max_body_size 10m`
+  и те же заголовки безопасности (HSTS, `X-Content-Type-Options`, `Referrer-Policy`,
+  `Content-Security-Policy` из `deploy/Caddyfile.example`, `X-Frame-Options: DENY`).
+  Для `sw.js` — `Cache-Control: no-cache`.
+
+## Сессии, CSRF и лимиты публичных форм
+
+- После входа/регистрации токен хранится в HttpOnly-cookie `fintracker_session`
+  (`Secure` в production, `SameSite=Lax`, `Path=/api/`); фронтенд не хранит токен в
+  `localStorage`. Для запросов, изменяющих данные, клиент отправляет заголовок
+  `X-CSRFToken` из cookie `csrftoken` (double-submit). Bearer-заголовок оставлен
+  только для тестов и API-клиентов.
+- Лимиты попыток входа, регистрации и сброса пароля хранятся в таблице
+  `RateLimitBucket` (общие для всех worker'ов) и считаются по IP (с учётом
+  `TRUSTED_PROXY_IPS`) и по аккаунту/email; ответ сброса пароля одинаков для
+  существующего и несуществующего email, лишние запросы получают `429` с `Retry-After`.
+- Ссылка сброса пароля содержит `uid` в пути, а токен — во фрагменте
+  (`/reset-password/<uid>#token=...`): фрагмент не отправляется на сервер и не
+  попадает в access-логи прокси и `Referer`. Не включайте логирование query/path
+  страницы сброса; старые ссылки с токеном в пути продолжают работать.
+- CSV-импорт ограничен 5 МБ, 20 000 строк и 10 МБ тела запроса на прокси.
 
 Проверка после запуска:
 
@@ -178,12 +209,16 @@ workflow использует environment `production`.
 
 ## Чек-лист перед запуском
 
-- [ ] `DJANGO_DEBUG=False`, задан `DJANGO_SECRET_KEY`
+- [ ] `DJANGO_DEBUG=False`, задан `DJANGO_SECRET_KEY` длиной не менее 50 символов
 - [ ] `DJANGO_ALLOWED_HOSTS`, `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS`,
       `CSRF_TRUSTED_ORIGINS` указывают на реальный HTTPS-домен
 - [ ] Включён `DJANGO_USE_X_FORWARDED_PROTO=True`, порт gunicorn не открыт наружу
+- [ ] `venv/bin/python manage.py check --deploy` проходит без ошибок
 - [ ] Фронтенд собран с `VITE_API_URL=https://<домен>/api`
-- [ ] Настроен SMTP (иначе письма сброса пароля уходят в консоль сервера)
+- [ ] Настроен SMTP (иначе при `DJANGO_DEBUG=False` backend не запустится и письма сброса пароля не уйдут)
+- [ ] Сессия работает через HttpOnly-cookie, небезопасные запросы требуют `X-CSRFToken`
+- [ ] Отдаётся CSP-заголовок, консоль браузера без CSP-ошибок, лимит тела запроса на прокси задан
+- [ ] Токен сброса пароля передаётся во фрагменте URL и не попадает в access-логи/Referer
 - [ ] `migrate` и `collectstatic` выполнены, статика отдаётся
 - [ ] Настроен cron для `generate_regular_payments`
 - [ ] Сделан бэкап SQLite-базы (`backend/db.sqlite3` или `DJANGO_DB_NAME`)

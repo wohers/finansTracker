@@ -7,6 +7,8 @@ from decimal import ROUND_DOWN, Decimal
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction as db_transaction
+from django.db.models import Case, DecimalField, F, Sum, Value, When
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -100,6 +102,38 @@ def convert_amount(amount, source: Currency, target: Currency) -> Decimal:
 
 def quantize_money(value) -> Decimal:
     return Decimal(value).quantize(MONEY_QUANT)
+
+
+BALANCE_FIELD = DecimalField(max_digits=20, decimal_places=2)
+
+
+def annotate_account_balances(queryset):
+    """Добавляет annotated_balance одним агрегирующим запросом (без N+1)."""
+    delta = Coalesce(
+        Sum(
+            Case(
+                When(
+                    transactions__kind__in=[
+                        Transaction.Kind.INCOME,
+                        Transaction.Kind.TRANSFER_IN,
+                    ],
+                    then=F("transactions__amount"),
+                ),
+                When(
+                    transactions__kind__in=[
+                        Transaction.Kind.EXPENSE,
+                        Transaction.Kind.TRANSFER_OUT,
+                    ],
+                    then=-F("transactions__amount"),
+                ),
+                default=Value(Decimal("0")),
+                output_field=BALANCE_FIELD,
+            )
+        ),
+        Value(Decimal("0")),
+        output_field=BALANCE_FIELD,
+    )
+    return queryset.annotate(annotated_balance=F("initial_balance") + delta)
 
 
 def normalize_datetime(value: date | datetime | None) -> datetime:
@@ -222,24 +256,25 @@ def create_transfer(
             raise ValidationError("Сумма зачисления должна быть больше нуля")
 
     transfer_id = uuid4()
-    outgoing = create_transaction(
-        user=user,
-        account=from_account,
-        kind=Transaction.Kind.TRANSFER_OUT,
-        amount=amount,
-        date=date,
-        note=note,
-        transfer_id=transfer_id,
-    )
-    incoming = create_transaction(
-        user=user,
-        account=to_account,
-        kind=Transaction.Kind.TRANSFER_IN,
-        amount=amount_to,
-        date=date,
-        note=note,
-        transfer_id=transfer_id,
-    )
+    with db_transaction.atomic():
+        outgoing = create_transaction(
+            user=user,
+            account=from_account,
+            kind=Transaction.Kind.TRANSFER_OUT,
+            amount=amount,
+            date=date,
+            note=note,
+            transfer_id=transfer_id,
+        )
+        incoming = create_transaction(
+            user=user,
+            account=to_account,
+            kind=Transaction.Kind.TRANSFER_IN,
+            amount=amount_to,
+            date=date,
+            note=note,
+            transfer_id=transfer_id,
+        )
     return outgoing, incoming
 
 
@@ -399,13 +434,17 @@ def safe_to_spend(user, today: date | None = None) -> dict:
         }
 
     liquid = Decimal("0")
-    accounts = Account.objects.filter(
-        user=user,
-        is_archived=False,
-        type__in=Account.LIQUID_TYPES,
-    ).select_related("currency")
+    accounts = annotate_account_balances(
+        Account.objects.filter(
+            user=user,
+            is_archived=False,
+            type__in=Account.LIQUID_TYPES,
+        ).select_related("currency")
+    )
     for account in accounts:
-        liquid += convert_amount(account.current_balance, account.currency, base_currency)
+        liquid += convert_amount(
+            account.annotated_balance, account.currency, base_currency
+        )
 
     fixed = Decimal("0")
     payments = RegularPayment.objects.filter(

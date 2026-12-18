@@ -17,6 +17,7 @@ from .models import Account, Category, Currency, Transaction
 from .services import create_transaction, get_base_currency, quantize_money
 
 MAX_IMPORT_FILE_SIZE = 5 * 1024 * 1024
+MAX_IMPORT_ROWS = 20_000
 PREVIEW_ROWS_LIMIT = 100
 ERRORS_LIMIT = 100
 
@@ -252,7 +253,12 @@ def decode_csv_bytes(data: bytes) -> tuple[str, str]:
 
 
 def detect_delimiter(text: str) -> str:
-    lines = [line for line in text.splitlines() if line.strip()][:30]
+    lines: list[str] = []
+    for line in io.StringIO(text):
+        if line.strip():
+            lines.append(line)
+            if len(lines) >= 30:
+                break
     if not lines:
         return ","
     best = ","
@@ -402,14 +408,19 @@ class ParsedStatement:
 
 
 def parse_statement(data: bytes) -> ParsedStatement:
-    """Разбирает CSV-выписку: находит заголовки, даты, суммы и типы строк."""
+    """Разбирает CSV-выписку: находит заголовки, даты, суммы и типы строк.
+
+    Читает файл потоково (без списка всех строк в памяти) и ограничивает число строк.
+    """
     text, encoding = decode_csv_bytes(data)
     delimiter = detect_delimiter(text)
-    all_rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    row_stream = enumerate(csv.reader(io.StringIO(text), delimiter=delimiter))
 
     header_index: int | None = None
     resolved: dict[str, tuple[int, str]] | None = None
-    for index, row in enumerate(all_rows[:30]):
+    for index, row in row_stream:
+        if index >= 30:
+            break
         if not any(cell.strip() for cell in row):
             continue
         candidate = _resolve_columns(row)
@@ -437,10 +448,15 @@ def parse_statement(data: bytes) -> ParsedStatement:
         columns=columns,
     )
 
-    for offset, row in enumerate(all_rows[header_index + 1 :], start=header_index + 2):
+    for index, row in row_stream:
+        offset = index + 1
         if not any(cell.strip() for cell in row):
             continue
         statement.total_rows += 1
+        if statement.total_rows > MAX_IMPORT_ROWS:
+            raise ValidationError(
+                f"Слишком много строк в файле: максимум {MAX_IMPORT_ROWS}"
+            )
 
         def cell(field_name: str) -> str:
             item = resolved.get(field_name)
@@ -674,7 +690,9 @@ def read_import_file(request) -> tuple[str, bytes]:
     filename = upload.name or "import.csv"
     if not filename.lower().endswith((".csv", ".txt")):
         raise ValidationError("Поддерживаются только файлы .csv и .txt")
-    data = upload.read()
+    data = upload.read(MAX_IMPORT_FILE_SIZE + 1)
+    if len(data) > MAX_IMPORT_FILE_SIZE:
+        raise ValidationError("Файл слишком большой: максимум 5 МБ")
     if not data or not data.strip():
         raise ValidationError("Файл пустой")
     return filename, data

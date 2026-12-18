@@ -2,12 +2,25 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom'
 
 import { useAuthStore } from '@/entities/session/authStore'
 import { hasSeenWelcome } from '@/shared/lib/welcome'
+import { PageLoader } from '@/shared/ui/Spinner'
+
+function AuthGateLoader() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-canvas">
+      <PageLoader />
+    </div>
+  )
+}
 
 export function ProtectedRoute() {
-  const token = useAuthStore((state) => state.token)
+  const status = useAuthStore((state) => state.status)
   const location = useLocation()
 
-  if (!token) {
+  if (status === 'idle' || status === 'loading') {
+    return <AuthGateLoader />
+  }
+
+  if (status !== 'authenticated') {
     return (
       <Navigate
         to={hasSeenWelcome() ? '/login' : '/welcome'}
@@ -21,9 +34,13 @@ export function ProtectedRoute() {
 }
 
 export function PublicRoute() {
-  const token = useAuthStore((state) => state.token)
+  const status = useAuthStore((state) => state.status)
 
-  if (token) {
+  if (status === 'idle' || status === 'loading') {
+    return <AuthGateLoader />
+  }
+
+  if (status === 'authenticated') {
     return <Navigate to="/" replace />
   }
 

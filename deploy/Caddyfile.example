@@ -8,6 +8,12 @@
 {$DOMAIN} {
 	encode zstd gzip
 
+	# Ограничение тела запроса: CSV-импорт ограничен 5 МБ в backend,
+	# 10 МБ на прокси оставляют запас на multipart-обёртку.
+	request_body {
+		max_size 10MB
+	}
+
 	# API и админка Django
 	@backend path /api/* /admin/* /static/*
 	handle @backend {
@@ -26,6 +32,10 @@
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-Frame-Options "DENY"
+		# Inline-скриптов нет (Vite собирает внешние бандлы); 'unsafe-inline'
+		# для стилей нужен только динамическим style-атрибутам React.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+		-Server
 	}
 
 	# Service worker и манифест не должны залипать в кэше

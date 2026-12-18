@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 
 import { useAuthStore } from '@/entities/session/authStore'
-import { apiDownload, apiRequest } from '@/shared/api/client'
+import { apiDownload, apiRequest, clearApiCache } from '@/shared/api/client'
 import type {
   Account,
   AccountType,
@@ -159,7 +159,6 @@ async function invalidateFinance(queryClient: QueryClient) {
     queryClient.invalidateQueries({ queryKey: ['period-report'] }),
     queryClient.invalidateQueries({ queryKey: ['budgets'] }),
     queryClient.invalidateQueries({ queryKey: ['categories'] }),
-    queryClient.invalidateQueries({ queryKey: ['me'] }),
   ])
 }
 
@@ -170,9 +169,10 @@ export function useLogin() {
   return useMutation({
     mutationFn: (input: LoginInput) =>
       apiRequest<ApiEnvelope<AuthPayload>>('/login/', { method: 'POST', body: input }),
-    onSuccess: (response) => {
-      setAuth(response.data.token, response.data.user)
-      queryClient.invalidateQueries()
+    onSuccess: async (response) => {
+      setAuth(response.data.user)
+      queryClient.clear()
+      await clearApiCache()
     },
   })
 }
@@ -184,25 +184,12 @@ export function useRegister() {
   return useMutation({
     mutationFn: (input: RegisterInput) =>
       apiRequest<ApiEnvelope<AuthPayload>>('/register/', { method: 'POST', body: input }),
-    onSuccess: (response) => {
-      setAuth(response.data.token, response.data.user)
-      queryClient.invalidateQueries()
+    onSuccess: async (response) => {
+      setAuth(response.data.user)
+      queryClient.clear()
+      await clearApiCache()
     },
   })
-}
-
-export async function clearApiCache() {
-  if (typeof caches === 'undefined') {
-    return
-  }
-  try {
-    const keys = await caches.keys()
-    await Promise.all(
-      keys.filter((key) => key === 'api-cache').map((key) => caches.delete(key)),
-    )
-  } catch {
-    // Cache API недоступен (например, небезопасный контекст) — данные в памяти уже очищены.
-  }
 }
 
 export function useLogout() {
@@ -220,17 +207,12 @@ export function useLogout() {
 }
 
 export function useChangePassword() {
-  const setToken = useAuthStore((state) => state.setToken)
-
   return useMutation({
     mutationFn: (input: ChangePasswordInput) =>
-      apiRequest<ApiEnvelope<{ token: string; message: string }>>('/account/password/', {
+      apiRequest<ApiEnvelope<{ message: string }>>('/account/password/', {
         method: 'POST',
         body: input,
       }),
-    onSuccess: (response) => {
-      setToken(response.data.token)
-    },
   })
 }
 
@@ -264,21 +246,6 @@ export function useDeleteUserAccount() {
   })
 }
 
-export function useMe() {
-  const token = useAuthStore((state) => state.token)
-
-  return useQuery({
-    queryKey: ['me'],
-    queryFn: async () => {
-      const response = await apiRequest<ApiEnvelope<{ user: User }>>('/me/')
-      return response.data.user
-    },
-    enabled: Boolean(token),
-    retry: false,
-    staleTime: 60_000,
-  })
-}
-
 export function useUpdateProfile() {
   const setUser = useAuthStore((state) => state.setUser)
   const queryClient = useQueryClient()
@@ -305,7 +272,7 @@ export function useCurrencies() {
 }
 
 export function useDashboard(month?: string) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['dashboard', month ?? 'current'],
@@ -315,12 +282,12 @@ export function useDashboard(month?: string) {
       )
       return response.data
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
   })
 }
 
 export function useAccounts() {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['accounts'],
@@ -328,7 +295,7 @@ export function useAccounts() {
       const response = await apiRequest<Paginated<Account>>('/accounts/')
       return response.results
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
   })
 }
 
@@ -363,7 +330,7 @@ export function useDeleteAccount() {
 }
 
 export function useCategories(kind?: CategoryKind) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['categories', kind ?? 'all'],
@@ -373,7 +340,7 @@ export function useCategories(kind?: CategoryKind) {
       )
       return response.results
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
     staleTime: 5 * 60_000,
   })
 }
@@ -409,7 +376,7 @@ export function useDeleteCategory() {
 }
 
 export function useTransactions(filters: TransactionFilters) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['transactions', filters],
@@ -429,7 +396,7 @@ export function useTransactions(filters: TransactionFilters) {
       )
       return response
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
   })
 }
 
@@ -437,7 +404,7 @@ export function useMonthlyReport(
   month: string,
   filters: { account?: number | ''; category?: number | '' } = {},
 ) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['monthly-report', month, filters.account ?? '', filters.category ?? ''],
@@ -451,13 +418,13 @@ export function useMonthlyReport(
       )
       return response.data
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
     staleTime: 60_000,
   })
 }
 
 export function useAnalytics(month: string, months: number) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['analytics', month, months],
@@ -468,13 +435,13 @@ export function useAnalytics(month: string, months: number) {
       return response.data
     },
     placeholderData: (previous) => previous,
-    enabled: Boolean(token),
+    enabled: authenticated,
     staleTime: 60_000,
   })
 }
 
 export function usePeriodReport(filters: TransactionFilters) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
   const rangeInvalid = Boolean(
     filters.date_from && filters.date_to && filters.date_from > filters.date_to,
   )
@@ -496,13 +463,13 @@ export function usePeriodReport(filters: TransactionFilters) {
       return response.data
     },
     placeholderData: (previous) => previous,
-    enabled: Boolean(token) && !rangeInvalid,
+    enabled: authenticated && !rangeInvalid,
     staleTime: 60_000,
   })
 }
 
 export function useBudgets(month: string) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['budgets', month],
@@ -513,13 +480,13 @@ export function useBudgets(month: string) {
       return response.results
     },
     placeholderData: (previous) => previous,
-    enabled: Boolean(token),
+    enabled: authenticated,
     staleTime: 60_000,
   })
 }
 
 export function useBudgetSummary(month: string) {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['budgets', 'summary', month],
@@ -530,7 +497,7 @@ export function useBudgetSummary(month: string) {
       return response.data
     },
     placeholderData: (previous) => previous,
-    enabled: Boolean(token),
+    enabled: authenticated,
     staleTime: 60_000,
   })
 }
@@ -642,7 +609,7 @@ export function useImportTransactions() {
 }
 
 export function useRegularPayments() {
-  const token = useAuthStore((state) => state.token)
+  const authenticated = useAuthStore((state) => state.status === 'authenticated')
 
   return useQuery({
     queryKey: ['regular-payments'],
@@ -650,7 +617,7 @@ export function useRegularPayments() {
       const response = await apiRequest<Paginated<RegularPayment>>('/regular-payments/')
       return response.results
     },
-    enabled: Boolean(token),
+    enabled: authenticated,
   })
 }
 

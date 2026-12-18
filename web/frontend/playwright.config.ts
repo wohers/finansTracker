@@ -44,7 +44,7 @@ export default defineConfig({
       },
     },
     {
-      command: `npm run dev -- --host 127.0.0.1 --port ${frontendPort} --strictPort`,
+      command: `npm run dev -- --host 127.0.0.1 --port ${frontendPort} --strictPort --bypass-lock`,
       url: frontendUrl,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,

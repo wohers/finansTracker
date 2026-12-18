@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 
 import { useAuthStore } from '@/entities/session/authStore'
 import { RegularPaymentReminders } from '@/features/regular-payments/RegularPaymentReminders'
 import { cn } from '@/shared/lib/cn'
-import { useLogout, useMe } from '@/shared/api/queries'
+import { useLogout } from '@/shared/api/queries'
 import { Icon, type IconName } from '@/shared/ui/Icon'
 import { Modal } from '@/shared/ui/Modal'
 import { Toaster } from '@/shared/ui/Toaster'
@@ -74,19 +74,11 @@ function initials(name: string): string {
 }
 
 export function AppLayout() {
-  const { data: me } = useMe()
-  const setUser = useAuthStore((state) => state.setUser)
   const user = useAuthStore((state) => state.user)
   const logout = useLogout()
   const location = useLocation()
   const [moreOpenPath, setMoreOpenPath] = useState<string | null>(null)
   const isMoreOpen = moreOpenPath === location.pathname
-
-  useEffect(() => {
-    if (me) {
-      setUser(me)
-    }
-  }, [me, setUser])
 
   const openMore = () => setMoreOpenPath(location.pathname)
   const closeMore = () => setMoreOpenPath(null)

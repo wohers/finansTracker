@@ -5,15 +5,20 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core import mail
+from django.core.exceptions import ImproperlyConfigured
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase
+from django.db import connection
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
+from .csv_io import MAX_IMPORT_ROWS, parse_statement
 from .models import (
     Account,
     Budget,
@@ -31,6 +36,7 @@ from .services import (
     generate_due_regular_payments,
     safe_to_spend,
 )
+from .throttling import get_client_ip
 
 
 class FinanceTestBase(TestCase):
@@ -166,6 +172,36 @@ class TransactionServiceTests(FinanceTestBase):
             0,
         )
 
+    def test_transfer_is_atomic_when_second_leg_fails(self):
+        usd_account = Account.objects.create(
+            user=self.user,
+            name="USD",
+            type=Account.Type.BANK,
+            currency=self.usd,
+        )
+        real_create = create_transaction
+        calls = {"count": 0}
+
+        def flaky_create(**kwargs):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise RuntimeError("сбой второй операции")
+            return real_create(**kwargs)
+
+        with patch("app.services.create_transaction", side_effect=flaky_create):
+            with self.assertRaises(RuntimeError):
+                create_transfer(
+                    user=self.user,
+                    from_account=self.account,
+                    to_account=usd_account,
+                    amount=Decimal("45000"),
+                )
+
+        self.assertEqual(calls["count"], 2)
+        self.assertFalse(Transaction.objects.filter(user=self.user).exists())
+        self.assertEqual(self.account.current_balance, Decimal("100000.00"))
+        self.assertEqual(usd_account.current_balance, Decimal("0.00"))
+
 
 class SafeToSpendTests(FinanceTestBase):
     def test_daily_limit_formula(self):
@@ -241,9 +277,17 @@ class ApiTests(FinanceTestBase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertIn("token", response.data["data"])
+        self.assertNotIn("token", response.data["data"])
+        self.assertIn("user", response.data["data"])
+        auth_cookie = response.cookies[settings.AUTH_COOKIE_NAME]
+        self.assertTrue(auth_cookie["httponly"])
+        self.assertEqual(auth_cookie["samesite"], "Lax")
+        self.assertEqual(auth_cookie["path"], "/api/")
+        self.assertIn(settings.CSRF_COOKIE_NAME, response.cookies)
         user = CustomUser.objects.get(email="new@example.com")
         self.assertEqual(user.categories.count(), 13)
+
+        self.assertEqual(self.client.get("/api/me/").status_code, 200)
 
     def test_dashboard_requires_authentication(self):
         response = self.client.get("/api/dashboard/")
@@ -299,6 +343,43 @@ class ApiTests(FinanceTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("safe_to_spend", response.data["data"])
         self.assertIn("daily_limit", response.data["data"]["safe_to_spend"])
+        account_row = next(
+            row
+            for row in response.data["data"]["accounts"]
+            if row["id"] == self.account.id
+        )
+        self.assertEqual(Decimal(account_row["balance"]), Decimal("100000.00"))
+
+    def test_period_report_date_filters_respect_local_timezone_boundaries(self):
+        self.auth()
+        tz = timezone.get_current_timezone()
+        create_transaction(
+            user=self.user,
+            account=self.account,
+            category=self.expense_category,
+            kind=Transaction.Kind.EXPENSE,
+            amount=Decimal("100"),
+            date=timezone.make_aware(datetime(2026, 3, 9, 23, 30), tz),
+        )
+        create_transaction(
+            user=self.user,
+            account=self.account,
+            category=self.expense_category,
+            kind=Transaction.Kind.EXPENSE,
+            amount=Decimal("200"),
+            date=timezone.make_aware(datetime(2026, 3, 10, 0, 30), tz),
+        )
+
+        response = self.client.get(
+            "/api/reports/period/?date_from=2026-03-10&date_to=2026-03-10"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.data["data"]["expense"]), Decimal("200.00"))
+        self.assertEqual(response.data["data"]["transactions_count"], 1)
+
+        response = self.client.get("/api/reports/period/?date_to=2026-03-09")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(response.data["data"]["expense"]), Decimal("100.00"))
 
     def test_monthly_report_filters_by_account_and_category(self):
         self.auth()
@@ -377,6 +458,7 @@ class ApiTests(FinanceTestBase):
             item for item in response.data["results"] if item["id"] == self.account.id
         )
         self.assertEqual(row["transactions_count"], 1)
+        self.assertEqual(Decimal(row["balance"]), Decimal("98500.00"))
 
     def test_archived_account_is_hidden_from_dashboard(self):
         self.auth()
@@ -1254,6 +1336,24 @@ class CsvTests(FinanceTestBase):
         response = self.client.post("/api/transactions/import/", {}, format="multipart")
         self.assertEqual(response.status_code, 401)
 
+    def test_import_limits_file_size_and_row_count(self):
+        self.auth()
+        big = SimpleUploadedFile(
+            "big.csv",
+            b"a" * (5 * 1024 * 1024 + 1),
+            content_type="text/csv",
+        )
+        response = self.client.post(
+            "/api/transactions/import/preview/",
+            {"file": big},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 422)
+
+        text = "Дата,Сумма\n" + "15.03.2026,-100\n" * (MAX_IMPORT_ROWS + 1)
+        with self.assertRaises(ValidationError):
+            parse_statement(text.encode("utf-8"))
+
 
 class AccountSecurityTests(FinanceTestBase):
     def setUp(self):
@@ -1296,7 +1396,8 @@ class AccountSecurityTests(FinanceTestBase):
             format="json",
         )
         self.assertEqual(response.status_code, 200)
-        new_token = response.data["data"]["token"]
+        self.assertNotIn("token", response.data["data"])
+        new_token = response.cookies[settings.AUTH_COOKIE_NAME].value
         self.assertNotEqual(new_token, old_token.key)
 
         self.user.refresh_from_db()
@@ -1304,6 +1405,8 @@ class AccountSecurityTests(FinanceTestBase):
         self.assertFalse(Token.objects.filter(key=old_token.key).exists())
         self.assertTrue(Token.objects.filter(key=new_token).exists())
 
+        # Куки от ответа не должны маскировать проверку старого Bearer-токена.
+        self.client.cookies.clear()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {old_token.key}")
         self.assertEqual(self.client.get("/api/me/").status_code, 401)
 
@@ -1316,12 +1419,15 @@ class AccountSecurityTests(FinanceTestBase):
             format="json",
         )
         self.assertEqual(old_login.status_code, 401)
+        self.assertEqual(old_login.data["error"]["details"], "Неверный email или пароль")
         new_login = self.client.post(
             "/api/login/",
             {"email": self.user.email, "password": "new-strong-pass-1"},
             format="json",
         )
         self.assertEqual(new_login.status_code, 200)
+        self.assertNotIn("token", new_login.data["data"])
+        self.assertIn(settings.AUTH_COOKIE_NAME, new_login.cookies)
 
     def test_password_reset_by_email_flow(self):
         self.auth()
@@ -1340,8 +1446,10 @@ class AccountSecurityTests(FinanceTestBase):
             body = mail.outbox[0].body
             self.assertIn("/reset-password/", body)
 
-        path = body.split("/reset-password/", 1)[1].split()[0].strip()
-        uid, token = path.split("/", 1)
+        reset_part = body.split("/reset-password/", 1)[1].split()[0].strip()
+        self.assertIn("#token=", reset_part)
+        uid, token = reset_part.split("#token=", 1)
+        self.assertNotIn(f"/reset-password/{uid}/{token}", body)
         confirm_url = "/api/password-reset/confirm/"
 
         invalid = self.client.post(
@@ -1686,3 +1794,350 @@ class RegularPaymentV2Tests(FinanceTestBase):
             ).count(),
             1,
         )
+
+
+class CookieAuthAndCsrfTests(FinanceTestBase):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient(enforce_csrf_checks=True)
+
+    def test_login_uses_httponly_cookie_and_enforces_csrf(self):
+        login = self.client.post(
+            "/api/login/",
+            {"email": self.user.email, "password": "strong-pass-123"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertNotIn("token", login.data["data"])
+
+        auth_cookie = login.cookies[settings.AUTH_COOKIE_NAME]
+        auth_output = auth_cookie.output()
+        self.assertIn("HttpOnly", auth_output)
+        self.assertIn("SameSite=Lax", auth_output)
+        self.assertIn("Path=/api/", auth_output)
+
+        csrf_cookie = login.cookies[settings.CSRF_COOKIE_NAME]
+        csrf_output = csrf_cookie.output()
+        self.assertNotIn("HttpOnly", csrf_output)
+        self.assertIn("SameSite=Lax", csrf_output)
+        csrf_token = csrf_cookie.value
+
+        self.assertEqual(self.client.get("/api/me/").status_code, 200)
+
+        payload = {
+            "kind": "expense",
+            "amount": "1500.00",
+            "account_id": self.account.id,
+            "category_id": self.expense_category.id,
+            "note": "Без CSRF",
+        }
+        without_csrf = self.client.post("/api/transactions/", payload, format="json")
+        self.assertEqual(without_csrf.status_code, 403)
+        self.assertFalse(Transaction.objects.filter(user=self.user).exists())
+
+        with_csrf = self.client.post(
+            "/api/transactions/",
+            payload,
+            HTTP_X_CSRFTOKEN=csrf_token,
+            format="json",
+        )
+        self.assertEqual(with_csrf.status_code, 201)
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.current_balance, Decimal("98500.00"))
+
+        logout_without_csrf = self.client.post("/api/logout/")
+        self.assertEqual(logout_without_csrf.status_code, 403)
+        self.assertTrue(Token.objects.filter(user=self.user).exists())
+
+        logout = self.client.post("/api/logout/", HTTP_X_CSRFTOKEN=csrf_token)
+        self.assertEqual(logout.status_code, 200)
+        self.assertFalse(Token.objects.filter(user=self.user).exists())
+        cleared = logout.cookies[settings.AUTH_COOKIE_NAME]
+        self.assertEqual(cleared.value, "")
+        self.assertEqual(cleared["max-age"], 0)
+        self.assertEqual(self.client.get("/api/me/").status_code, 401)
+
+
+class AuthRateLimitTests(FinanceTestBase):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "login_ip": (100, 60),
+            "login_account": (2, 120),
+        }
+    )
+    def test_login_is_rate_limited_by_account(self):
+        url = "/api/login/"
+        for _ in range(2):
+            response = self.client.post(
+                url,
+                {"email": self.user.email, "password": "wrong-password"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 401)
+
+        blocked = self.client.post(
+            url,
+            {"email": self.user.email, "password": "strong-pass-123"},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked.data["error"]["code"], 429)
+        self.assertIn("Retry-After", blocked)
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "register_ip": (100, 60),
+            "register_email": (1, 3600),
+        }
+    )
+    def test_register_is_rate_limited_by_email(self):
+        payload = {
+            "email": "limited@example.com",
+            "first_name": "New",
+            "second_name": "User",
+            "password": "strong-pass-456",
+            "preferred_currency": self.kzt.id,
+        }
+        first = self.client.post("/api/register/", payload, format="json")
+        self.assertEqual(first.status_code, 201)
+        second = self.client.post("/api/register/", payload, format="json")
+        self.assertEqual(second.status_code, 429)
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "login_ip": (2, 60),
+            "login_account": (100, 120),
+        }
+    )
+    def test_login_is_rate_limited_by_ip_and_returns_retry_after(self):
+        for index in range(2):
+            response = self.client.post(
+                "/api/login/",
+                {"email": f"user{index}@example.com", "password": "wrong-password"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, 401)
+
+        blocked = self.client.post(
+            "/api/login/",
+            {"email": "another@example.com", "password": "wrong-password"},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, 429)
+        retry_after = blocked["Retry-After"]
+        self.assertTrue(retry_after.isdigit())
+        self.assertGreater(int(retry_after), 0)
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "password_reset_ip": (2, 60),
+            "password_reset_email": (100, 3600),
+            "password_reset_cooldown": (100, 60),
+        }
+    )
+    def test_password_reset_is_rate_limited_by_ip(self):
+        url = "/api/password-reset/"
+        with self.settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            first = self.client.post(url, {"email": "a@example.com"}, format="json")
+            second = self.client.post(url, {"email": "b@example.com"}, format="json")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(second.status_code, 200)
+            blocked = self.client.post(url, {"email": "c@example.com"}, format="json")
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("Retry-After", blocked)
+
+    def test_client_ip_trusts_forwarded_for_only_from_trusted_proxy(self):
+        factory = RequestFactory()
+        direct = factory.get("/", REMOTE_ADDR="203.0.113.7", HTTP_X_FORWARDED_FOR="8.8.8.8")
+        self.assertEqual(get_client_ip(direct), "203.0.113.7")
+
+        proxied = factory.get(
+            "/",
+            REMOTE_ADDR="127.0.0.1",
+            HTTP_X_FORWARDED_FOR="8.8.8.8, 203.0.113.7",
+        )
+        self.assertEqual(get_client_ip(proxied), "203.0.113.7")
+
+        invalid = factory.get(
+            "/",
+            REMOTE_ADDR="127.0.0.1",
+            HTTP_X_FORWARDED_FOR="not-an-ip",
+        )
+        self.assertEqual(get_client_ip(invalid), "127.0.0.1")
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "password_reset_ip": (100, 60),
+            "password_reset_email": (3, 3600),
+            "password_reset_cooldown": (1, 60),
+        }
+    )
+    def test_password_reset_is_uniform_and_cooldown_blocks_repeat_email(self):
+        url = "/api/password-reset/"
+        with self.settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            first = self.client.post(url, {"email": self.user.email}, format="json")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(len(mail.outbox), 1)
+            message = first.data["data"]["message"]
+
+            second = self.client.post(url, {"email": self.user.email}, format="json")
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(second.data["data"]["message"], message)
+            self.assertEqual(len(mail.outbox), 1)
+
+            unknown = self.client.post(
+                url, {"email": "nobody@example.com"}, format="json"
+            )
+            self.assertEqual(unknown.status_code, 200)
+            self.assertEqual(unknown.data["data"]["message"], message)
+            self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(
+        AUTH_RATE_LIMITS={
+            "password_reset_ip": (100, 60),
+            "password_reset_email": (1, 3600),
+            "password_reset_cooldown": (1, 60),
+        }
+    )
+    def test_password_reset_email_limit_returns_429(self):
+        url = "/api/password-reset/"
+        with self.settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            first = self.client.post(url, {"email": self.user.email}, format="json")
+            self.assertEqual(first.status_code, 200)
+            second = self.client.post(url, {"email": self.user.email}, format="json")
+            self.assertEqual(second.status_code, 429)
+            self.assertEqual(len(mail.outbox), 1)
+
+
+class ProductionSettingsValidationTests(SimpleTestCase):
+    def valid_options(self) -> dict:
+        return {
+            "debug": False,
+            "secret_key": "prod-secret-key-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFG",
+            "allowed_hosts": ["fintracker.example.com"],
+            "frontend_url": "https://fintracker.example.com",
+            "email_backend": "django.core.mail.backends.smtp.EmailBackend",
+            "use_x_forwarded_proto": True,
+            "auth_cookie_secure": True,
+        }
+
+    def test_valid_production_config_passes(self):
+        from backend.settings import validate_production_settings
+
+        validate_production_settings(**self.valid_options())
+
+    def test_debug_mode_skips_production_checks(self):
+        from backend.settings import validate_production_settings
+
+        validate_production_settings(
+            debug=True,
+            secret_key="dev",
+            allowed_hosts=["localhost"],
+            frontend_url="http://localhost:5173",
+            email_backend="django.core.mail.backends.console.EmailBackend",
+            use_x_forwarded_proto=False,
+            auth_cookie_secure=False,
+        )
+
+    def test_short_secret_key_is_rejected(self):
+        from backend.settings import validate_production_settings
+
+        options = self.valid_options()
+        options["secret_key"] = "short-random-secret-0123456789"
+        with self.assertRaises(ImproperlyConfigured) as ctx:
+            validate_production_settings(**options)
+        self.assertIn("DJANGO_SECRET_KEY", str(ctx.exception))
+
+    def test_insecure_production_defaults_are_rejected(self):
+        from backend.settings import validate_production_settings
+
+        with self.assertRaises(ImproperlyConfigured) as ctx:
+            validate_production_settings(
+                debug=False,
+                secret_key="django-insecure-dev-only-key",
+                allowed_hosts=["localhost"],
+                frontend_url="http://localhost:4173",
+                email_backend="django.core.mail.backends.console.EmailBackend",
+                use_x_forwarded_proto=False,
+                auth_cookie_secure=False,
+            )
+        message = str(ctx.exception)
+        self.assertIn("DJANGO_SECRET_KEY", message)
+        self.assertIn("DJANGO_ALLOWED_HOSTS", message)
+        self.assertIn("FRONTEND_URL", message)
+        self.assertIn("SMTP", message)
+        self.assertIn("DJANGO_USE_X_FORWARDED_PROTO", message)
+        self.assertIn("AUTH_COOKIE_SECURE", message)
+
+
+class QueryOptimizationTests(FinanceTestBase):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        token, _ = Token.objects.get_or_create(user=self.user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.key}")
+
+    def count_queries(self, path: str) -> int:
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        return len(ctx.captured_queries)
+
+    def add_expense(self, account: Account, amount: str):
+        create_transaction(
+            user=self.user,
+            account=account,
+            category=self.expense_category,
+            kind=Transaction.Kind.EXPENSE,
+            amount=Decimal(amount),
+        )
+
+    def test_dashboard_query_count_does_not_grow_with_accounts(self):
+        self.add_expense(self.account, "100")
+        baseline = self.count_queries("/api/dashboard/")
+
+        for index in range(4):
+            account = Account.objects.create(
+                user=self.user,
+                name=f"Счёт {index}",
+                type=Account.Type.BANK,
+                currency=self.kzt,
+                initial_balance=Decimal("1000.00"),
+            )
+            self.add_expense(account, "50")
+
+        self.assertEqual(self.count_queries("/api/dashboard/"), baseline)
+
+    def test_accounts_list_query_count_does_not_grow(self):
+        self.add_expense(self.account, "100")
+        baseline = self.count_queries("/api/accounts/")
+        for index in range(4):
+            account = Account.objects.create(
+                user=self.user,
+                name=f"Счёт {index}",
+                type=Account.Type.BANK,
+                currency=self.usd,
+                initial_balance=Decimal("1000.00"),
+            )
+            self.add_expense(account, "10")
+        self.assertEqual(self.count_queries("/api/accounts/"), baseline)
+
+    def test_transactions_list_does_not_query_balance_per_row(self):
+        self.add_expense(self.account, "100")
+        baseline = self.count_queries("/api/transactions/")
+
+        for index in range(5):
+            account = Account.objects.create(
+                user=self.user,
+                name=f"Второй {index}",
+                type=Account.Type.CARD,
+                currency=self.kzt,
+                initial_balance=Decimal("500.00"),
+            )
+            self.add_expense(account, "10")
+
+        self.assertEqual(self.count_queries("/api/transactions/"), baseline)

@@ -11,6 +11,7 @@
 - Аккаунт и безопасность: смена пароля, сброс пароля, удаление аккаунта.
 - Регулярные платежи v2: редактирование, пауза и возобновление, автоматическое создание операции в день платежа, локальные PWA-напоминания.
 - Задача 7 (инфраструктура, локальная часть): Playwright E2E-тесты ключевых сценариев (регистрация/вход, счета, операции, бюджеты, регулярные платежи и автозапись операции) с изолированной SQLite-базой `db.e2e.sqlite3`; CI-конфиг `.github/workflows/ci.yml` (backend-тесты, lint/build фронтенда, Playwright) — проверен на GitHub; CD-заготовка `.github/workflows/deploy.yml` (SSH-деплой вручную или после зелёного CI при `DEPLOY_ENABLED=true`); заготовки HTTPS-деплоя — `docs/DEPLOYMENT.md`, `deploy/Caddyfile.example`, `deploy/fintracker-backend.service.example`; настройки production-готовности в backend (`DJANGO_DB_NAME`, `STATIC_ROOT`, `DJANGO_USE_X_FORWARDED_PROTO`, secure-cookies при `DEBUG=False`).
+- Аудит безопасности и производительности (12 пунктов): HttpOnly-cookie сессии + CSRF double-submit без токена в localStorage, серверные лимиты входа/регистрации/сброса пароля (БД, IP + email, 429/Retry-After), токен сброса пароля во фрагменте URL, обновлённый Django 6.0.11, fail-fast production-настройки и `check --deploy` в CI/CD, CSP и лимит тела запроса в Caddy, атомарные переводы, лимиты CSV (5 МБ / 20 000 строк), устранение N+1 и оптимизация фильтров дат, регрессионные тесты запросов (71 backend-тест + 7 E2E).
 
 ## Бэклог
 

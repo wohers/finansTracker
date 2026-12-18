@@ -132,7 +132,6 @@ export interface ApiEnvelope<T> {
 }
 
 export interface AuthPayload {
-  token: string
   user: User
 }
 

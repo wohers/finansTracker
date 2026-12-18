@@ -3,6 +3,7 @@ from rest_framework.exceptions import (
     AuthenticationFailed,
     NotAuthenticated,
     PermissionDenied,
+    Throttled,
     ValidationError,
 )
 from rest_framework.views import exception_handler
@@ -31,10 +32,19 @@ def my_exception_handler(exc, context):
         # Не-DRF исключение: пусть Django обработает его стандартно.
         return None
 
+    if isinstance(exc, Throttled):
+        result = _error_response(result, 429, str(exc.detail))
+        if getattr(exc, "wait", None) is not None:
+            result["Retry-After"] = str(int(exc.wait))
+        return result
+
     if isinstance(exc, ValidationError):
         return _error_response(result, 422, "Validation error", exc.detail)
 
-    if isinstance(exc, (AuthenticationFailed, NotAuthenticated)):
+    if isinstance(exc, AuthenticationFailed):
+        return _error_response(result, 401, str(exc.detail))
+
+    if isinstance(exc, NotAuthenticated):
         return _error_response(result, 401, "Authentication failed")
 
     if isinstance(exc, PermissionDenied):

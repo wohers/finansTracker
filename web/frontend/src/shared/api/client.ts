@@ -1,5 +1,7 @@
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:8000/api'
-export const TOKEN_KEY = 'finansTracker.token'
+export const CSRF_COOKIE_NAME = 'csrftoken'
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE'])
 
 interface ErrorPayload {
   error?: {
@@ -22,8 +24,33 @@ export class ApiError extends Error {
   }
 }
 
-function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY)
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') {
+    return null
+  }
+  const prefix = `${name}=`
+  for (const part of document.cookie.split(';')) {
+    const item = part.trim()
+    if (item.startsWith(prefix)) {
+      const raw = item.slice(prefix.length)
+      try {
+        return decodeURIComponent(raw)
+      } catch {
+        return raw
+      }
+    }
+  }
+  return null
+}
+
+function applyCsrfHeader(headers: Headers, method: string): void {
+  if (SAFE_METHODS.has(method.toUpperCase())) {
+    return
+  }
+  const csrfToken = readCookie(CSRF_COOKIE_NAME)
+  if (csrfToken) {
+    headers.set('X-CSRFToken', csrfToken)
+  }
 }
 
 function extractMessage(payload: unknown, fallback: string): string {
@@ -45,6 +72,27 @@ function extractMessage(payload: unknown, fallback: string): string {
   return parsed.error?.details ?? parsed.detail ?? parsed.message ?? fallback
 }
 
+export async function clearApiCache(): Promise<void> {
+  if (typeof caches === 'undefined') {
+    return
+  }
+  try {
+    const keys = await caches.keys()
+    await Promise.all(
+      keys.filter((key) => key === 'api-cache').map((key) => caches.delete(key)),
+    )
+  } catch {
+    // Cache API недоступен (например, небезопасный контекст) — в памяти данные уже очищены.
+  }
+}
+
+function notifyUnauthorized(): void {
+  void clearApiCache()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('auth:unauthorized'))
+  }
+}
+
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
@@ -52,20 +100,19 @@ interface RequestOptions {
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = options.method ?? 'GET'
   const headers = new Headers()
-  const token = getToken()
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
 
   if (options.body !== undefined && !isFormData) {
     headers.set('Content-Type', 'application/json')
   }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`)
-  }
+  applyCsrfHeader(headers, method)
 
   const response = await fetch(`${API_URL}${path}`, {
-    method: options.method ?? 'GET',
+    method,
     headers,
+    credentials: 'include',
     body:
       options.body === undefined
         ? undefined
@@ -95,20 +142,16 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     }
   }
 
-  if (response.status === 401 && token) {
-    localStorage.removeItem(TOKEN_KEY)
-    if (window.location.pathname !== '/login') {
-      window.location.assign('/login')
-    }
+  if (response.status === 401) {
+    notifyUnauthorized()
   }
 
   if (!response.ok) {
-    const message =
-      response.status === 401 && !token
-        ? 'Неверный email или пароль'
-        : extractMessage(payload, `Ошибка запроса (${response.status})`)
-
-    throw new ApiError(message, response.status, payload)
+    throw new ApiError(
+      extractMessage(payload, `Ошибка запроса (${response.status})`),
+      response.status,
+      payload,
+    )
   }
 
   return payload as T
@@ -118,13 +161,11 @@ export async function apiDownload(
   path: string,
 ): Promise<{ blob: Blob; filename: string | null }> {
   const headers = new Headers()
-  const token = getToken()
 
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`)
-  }
-
-  const response = await fetch(`${API_URL}${path}`, { headers }).catch((error: unknown) => {
+  const response = await fetch(`${API_URL}${path}`, {
+    headers,
+    credentials: 'include',
+  }).catch((error: unknown) => {
     if (error instanceof Error && error.name === 'AbortError') {
       throw error
     }
@@ -146,11 +187,8 @@ export async function apiDownload(
       }
     }
 
-    if (response.status === 401 && token) {
-      localStorage.removeItem(TOKEN_KEY)
-      if (window.location.pathname !== '/login') {
-        window.location.assign('/login')
-      }
+    if (response.status === 401) {
+      notifyUnauthorized()
     }
 
     throw new ApiError(

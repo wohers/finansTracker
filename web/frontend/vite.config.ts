@@ -62,27 +62,6 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/static\//],
         importScripts: ['/notification-sw.js'],
         cleanupOutdatedCaches: true,
-        runtimeCaching: [
-          {
-            urlPattern: ({ url, request }) =>
-              request.method === 'GET' &&
-              url.pathname.startsWith('/api/') &&
-              !/^\/api\/(login|register|logout)\//.test(url.pathname) &&
-              !/^\/api\/transactions\/export\/?$/.test(url.pathname),
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              networkTimeoutSeconds: 3,
-              expiration: {
-                maxEntries: 100,
-                maxAgeSeconds: 60 * 60 * 24,
-              },
-              cacheableResponse: {
-                statuses: [200],
-              },
-            },
-          },
-        ],
       },
     }),
   ],

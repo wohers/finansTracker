@@ -5,12 +5,12 @@ import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/entities/session/authStore'
 import { RegularPaymentsCard } from '@/features/regular-payments/RegularPaymentsCard'
 import {
-  clearApiCache,
   useChangePassword,
   useCurrencies,
   useDeleteUserAccount,
   useUpdateProfile,
 } from '@/shared/api/queries'
+import { clearApiCache } from '@/shared/api/client'
 import type { User } from '@/shared/api/types'
 import { setFlash } from '@/shared/lib/flash'
 import { Button } from '@/shared/ui/Button'

@@ -35,8 +35,21 @@ jobs:
           python manage.py check
           python manage.py test --verbosity=1
         env:
-          DJANGO_SECRET_KEY: ci-secret-key
+          DJANGO_SECRET_KEY: ci-secret-key-for-tests-only-0123456789abcdef
           DJANGO_DEBUG: 'True'
+
+      - name: Production settings fail-fast check
+        run: python manage.py check --deploy
+        env:
+          DJANGO_SECRET_KEY: ci-production-check-secret-key-0123456789abcdefghijklmnopqrstuvwxyz
+          DJANGO_DEBUG: 'False'
+          DJANGO_ALLOWED_HOSTS: fintracker.example.com
+          DJANGO_USE_X_FORWARDED_PROTO: 'True'
+          DJANGO_EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+          EMAIL_HOST: smtp.example.com
+          EMAIL_HOST_USER: ci@example.com
+          EMAIL_HOST_PASSWORD: ci-password
+          FRONTEND_URL: https://fintracker.example.com
 
   frontend:
     name: Frontend lint and build
