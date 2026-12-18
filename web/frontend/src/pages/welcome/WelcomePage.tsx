@@ -9,7 +9,7 @@ const features: Array<{ icon: IconName; title: string; text: string }> = [
   {
     icon: 'accounts',
     title: 'Все счета в одном месте',
-    text: 'Карты, наличные, накопления и разные валюты. Общий баланс — в вашей базовой валюте.',
+    text: 'Карты, наличные, накопления и валютные счета. Общий баланс — в вашей базовой валюте.',
   },
   {
     icon: 'target',
@@ -28,41 +28,71 @@ const features: Array<{ icon: IconName; title: string; text: string }> = [
   },
   {
     icon: 'transfer',
-    title: 'Переводы и регулярные платежи',
-    text: 'Переводите деньги между счетами и держите обязательные списания под контролем.',
+    title: 'Переводы между счетами',
+    text: 'Переводите деньги между своими счетами — переводы не искажают доходы и расходы.',
+  },
+  {
+    icon: 'calendar',
+    title: 'Регулярные платежи',
+    text: 'Автозапись расхода в день платежа, пауза и возобновление, контроль обязательных списаний.',
+  },
+  {
+    icon: 'bell',
+    title: 'Напоминания о платежах',
+    text: 'Локальные уведомления в установленном приложении подскажут, что и когда оплатить.',
+  },
+  {
+    icon: 'coins',
+    title: 'Валюты и курсы',
+    text: 'Счета в разных валютах пересчитываются в базовую — общий баланс и отчёты всегда в одной валюте.',
+  },
+  {
+    icon: 'download',
+    title: 'Импорт и экспорт CSV',
+    text: 'Выгружайте операции в CSV и загружайте выписки обратно — с предпросмотром перед импортом.',
   },
   {
     icon: 'categories',
     title: 'Свои категории',
     text: 'Доходы и расходы отдельно, свои названия, иконки и цвета. Архивные остаются в истории.',
   },
+  {
+    icon: 'shield',
+    title: 'Безопасность аккаунта',
+    text: 'Смена и восстановление пароля по email, завершение сессий и полное удаление аккаунта.',
+  },
+  {
+    icon: 'offline',
+    title: 'Работает как приложение',
+    text: 'Устанавливается на телефон как PWA, открывает оболочку офлайн и обновляется без перезагрузки.',
+  },
 ]
 
 const analyticsMonths = [
-  { month: 'июл', income: 58, expense: 42 },
-  { month: 'авг', income: 58, expense: 48 },
-  { month: 'сен', income: 66, expense: 44 },
-  { month: 'окт', income: 66, expense: 50 },
-  { month: 'ноя', income: 70, expense: 46 },
-  { month: 'дек', income: 70, expense: 40 },
+  { month: 'июл', income: 78, expense: 62 },
+  { month: 'авг', income: 78, expense: 68 },
+  { month: 'сен', income: 78, expense: 59 },
+  { month: 'окт', income: 78, expense: 64 },
+  { month: 'ноя', income: 78, expense: 61 },
+  { month: 'дек', income: 78, expense: 56 },
 ]
 
 const analyticsStats = [
-  { label: 'Доходы', value: '500 000 ₽', tone: 'text-fg' },
-  { label: 'Расходы', value: '284 150 ₽', tone: 'text-fg' },
-  { label: 'Чистый поток', value: '+215 850 ₽', tone: 'text-success' },
+  { label: 'Доходы', value: '145 000 ₽', tone: 'text-fg' },
+  { label: 'Расходы', value: '92 740 ₽', tone: 'text-fg' },
+  { label: 'Чистый поток', value: '+52 260 ₽', tone: 'text-success' },
 ]
 
 const analyticsCategories = [
-  { name: 'Жильё', amount: '118 600 ₽', share: 42 },
-  { name: 'Продукты', amount: '76 400 ₽', share: 27 },
-  { name: 'Транспорт', amount: '45 200 ₽', share: 16 },
+  { name: 'Жильё', amount: '45 000 ₽', share: 48 },
+  { name: 'Продукты', amount: '24 800 ₽', share: 27 },
+  { name: 'Транспорт', amount: '9 600 ₽', share: 10 },
 ]
 
 const periodComparison = [
-  { label: 'Расходы', value: '284 150 ₽', delta: '−14,4%', tone: 'text-success' },
-  { label: 'Доходы', value: '500 000 ₽', delta: 'без изменений', tone: 'text-subtle' },
-  { label: 'Чистый поток', value: '+215 850 ₽', delta: '+31,2%', tone: 'text-success' },
+  { label: 'Расходы', value: '92 740 ₽', delta: '−8,6%', tone: 'text-success' },
+  { label: 'Доходы', value: '145 000 ₽', delta: 'без изменений', tone: 'text-subtle' },
+  { label: 'Чистый поток', value: '+52 260 ₽', delta: '+15,4%', tone: 'text-success' },
 ]
 
 const analyticsPoints = [
@@ -87,18 +117,18 @@ const steps = [
   },
   {
     title: 'Записывайте операции',
-    text: 'Расходы, доходы и переводы занимают пару секунд. Всё пересчитывается автоматически.',
+    text: 'Расходы, доходы, переводы и регулярные платежи занимают пару секунд. Всё пересчитывается автоматически.',
   },
   {
     title: 'Смотрите картину',
-    text: 'Дневной лимит, общий баланс и отчёты обновляются без таблиц и ручных формул.',
+    text: 'Дневной лимит, бюджеты, отчёты и напоминания обновляются без таблиц и ручных формул.',
   },
 ]
 
 const previewStats = [
-  { label: 'На счетах', value: '102 348 ₽' },
-  { label: 'Обязательные', value: '−5 666 ₽' },
-  { label: 'Свободно', value: '86 446 ₽' },
+  { label: 'На счетах', value: '62 450 ₽' },
+  { label: 'Обязательные', value: '−6 850 ₽' },
+  { label: 'Свободно', value: '49 355 ₽' },
 ]
 
 const previewOperations: Array<{
@@ -109,17 +139,24 @@ const previewOperations: Array<{
   tone: string
 }> = [
   {
-    icon: 'bank',
-    title: 'Зарплата',
-    meta: '14 дек · Kaspi Gold',
-    amount: '+500 000 ₸',
-    tone: 'text-success',
+    icon: 'receipt',
+    title: 'Аренда квартиры',
+    meta: '5 дек · Зарплатная карта',
+    amount: '−45 000 ₽',
+    tone: 'text-fg',
   },
   {
     icon: 'wallet',
-    title: 'Жильё',
-    meta: '13 дек · Kaspi Gold',
-    amount: '−94 444 ₽',
+    title: 'Продукты',
+    meta: '19 дек · Зарплатная карта',
+    amount: '−2 480 ₽',
+    tone: 'text-fg',
+  },
+  {
+    icon: 'cash',
+    title: 'Метро и такси',
+    meta: '19 дек · Наличные',
+    amount: '−640 ₽',
     tone: 'text-fg',
   },
 ]
@@ -183,8 +220,8 @@ export function WelcomePage() {
             </h1>
             <p className="mt-5 max-w-xl text-[15px] leading-relaxed text-muted sm:text-base">
               Финтрекер собирает счета, доходы и расходы в одном месте, показывает, сколько
-              можно спокойно тратить сегодня, и помогает видеть картину в динамике — с
-              аналитикой, отчётами и бюджетами.
+              можно спокойно тратить сегодня, следит за регулярными платежами и помогает видеть
+              картину в динамике — с бюджетами, отчётами, импортом CSV и напоминаниями.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -217,10 +254,10 @@ export function WelcomePage() {
                 <p className="text-[13px] text-muted">Можно тратить сегодня</p>
                 <div className="mt-2 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
                   <p className="text-[32px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-fg sm:text-[34px]">
-                    12 349 ₽
+                    8 225 ₽
                   </p>
                   <span className="rounded-[6px] border border-line bg-white/[0.03] px-2 py-1 text-[11px] font-medium tabular-nums text-muted">
-                    7 дн. до дохода
+                    6 дн. до дохода
                   </span>
                 </div>
 
@@ -241,7 +278,7 @@ export function WelcomePage() {
                       <Icon name="shield" size={13} className="text-subtle" />
                       Резерв 10%
                     </span>
-                    <span className="font-medium tabular-nums text-fg">−10 234 ₽</span>
+                    <span className="font-medium tabular-nums text-fg">−6 245 ₽</span>
                   </div>
                   <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/[0.06]">
                     <div className="h-full w-[10%] rounded-full bg-warning/80" />
@@ -436,13 +473,13 @@ export function WelcomePage() {
               Всё, чтобы видеть полную картину
             </h2>
             <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-muted">
-              Без сложных настроек и ручных формул: счета, операции, аналитика и лимиты
+              Без сложных настроек и ручных формул: счета, операции, регулярные платежи, аналитика и лимиты
               считаются автоматически.
             </p>
           </Reveal>
 
           <Reveal className="mt-8">
-            <div className="grid gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-2">
+            <div className="grid gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
               {features.map((feature) => (
                 <article key={feature.title} className="bg-surface p-5 sm:p-6">
                   <span className="flex size-8 items-center justify-center rounded-[7px] border border-line bg-white/[0.02] text-muted">
